@@ -1,7 +1,8 @@
 # BCT Video Loader
 
-엣지노드(6대)에 트리거로 저장된 PPE/Hook 3초 영상과 판정 결과(`result.json`)를
-SSH로 내 PC에 모으는 수집 스크립트.
+한일시멘트 BCT 출입 통제(PPE·안전고리 판정) 현장의 영상과 판정 결과를 **읽기 전용**으로 가져와
+수집 · 오탐 검수 · 월간 성능 검수 · 보고서를 만드는 검수자 PC 용 도구. 상시 서버는 없다.
+작업할 때 지켜야 할 구조와 규칙은 [CLAUDE.md](CLAUDE.md).
 
 ## 구조
 
@@ -22,13 +23,27 @@ scripts/
 review/                 오탐 검수 세션 — CLI(P0) + 로컬 웹 app.py(P1) + session.py(판정)
                         export.py(오탐 영상 NAS 반영) · models.py(엣지 탐지 모델 정보)
                         월간 성능 검수 — perf_app.py + perf.py(표본·채점·집계) + perf_render.py(리포트)
+                        perf_combined.py(현장 통합 보고서 · 추가 학습용 클립 목록)
                         webui.py = 두 웹 앱 공통 화면 부품 (로그인·CSS·영상·단축키·전량 업데이트)
 config/sites.json       검수 대상 현장 목록
 data/                   수집 결과 (gitignore)
 logs/                   실행 로그 (gitignore)
 ```
 
-## 노드 ↔ BCT
+## 현장
+
+| 코드 | 현장 | BCT | 서버 (ZeroTier) | 구성 |
+|---|---|---|---|---|
+| `HANIL` | 한일시멘트 영월 | bct4 ~ bct13 (10개소) | 10.113.93.41 | 엣지노드 6대 + 현장 서버 분리 |
+| `DANYANG` | 한일시멘트 단양 | bct6, bct7 (2개소) | 10.113.93.185 | 엣지 앱 · MinIO · Influx · 대시보드가 한 장비 |
+
+접속은 ZeroTier IP 로만 한다(현장 LAN IP 는 닿지 않는다). 두 현장 모두 MinIO `:9000`(버킷 `bct-clips`) ·
+InfluxDB `:8086`(org `mithril`, 버킷 `gate_events`) 이고, 현장 자격은 `secrets.local.json` 의 `sites.<code>`.
+영상 수집 스크립트(`scripts/pull_videos.*`)는 **영월 전용**이고, 단양은 검수 기능(`review/`)에서만 쓴다.
+
+## 노드 ↔ BCT (영월 `HANIL` · 수집 스크립트 전용)
+
+단양은 엣지노드에서 직접 수집하지 않고 현장 서버(`10.113.93.185`)만 읽으므로 `nodes.json` 에 없다.
 
 | 노드 | 담당 BCT | 카메라 |
 |---|---|---|
@@ -155,6 +170,7 @@ scripts\review perf make all 2026-09                   # 월간 성능 검수 �
 - **저장** `--out` > NAS `\\192.168.33.22\DEV\2026_retrain_dataset`(접근 가능할 때) > `data/review/` 순. 경로 `{site}/{yyyy-mm-dd}/{hook|ppe}/{yyyymmdd_HHMMSS}_{bct}_{role}.mp4`(박스 영상은 `..._{role}_tg.mp4`) + `fetch.json`.
 - **메모 형식** 그대로: `* 26/08/26` 줄 아래 `0946 7` (HHMM BCT). 매칭 실패·중복은 ±10분 후보와 함께 보고한다.
 - 현장 추가 = `sites.json` 항목 하나 + `secrets.local.json` 항목 하나. 현장 방문·현장 변경 없음.
+  `secrets.local.json` 은 gitignore 라 PC 를 옮기면 따라오지 않는다. 새 PC 에서 `scripts\review sites` 의 `secrets` 칸이 `OK` 인지 먼저 본다.
 
 ## 기간 출입 통계 리포트 (`review report`)
 
@@ -277,5 +293,11 @@ scripts\perf_app.bat          # cmd
   {저장루트}/_perf/{site}/{yyyy-mm}/report/       report.html · report.pdf · graded.csv · per_bct.csv · per_class.csv · errors.csv · summary.json
   ```
   여러 명이 같은 달을 채점해도 저장 직전에 최신 파일을 다시 읽어 합친다. 로그인 계정은 오탐 검수와 같다.
+- **통합 보고서 산출물과 최종 제출본은 다른 폴더다.**
+  ```
+  data/_reports/perf_{yyyy-mm}/    도구가 만든 산출물 (report.pdf · report.html · graded_all.csv · summary.json · retrain_clips.json)
+  data/_reports/_monthly/          대표님께 내는 최종본만 손으로 옮겨 둔다 — {yyyy}_{mm}_한일시멘트_검수리포트_v{n.n}.pdf
+  ```
+  `perf combined` 를 다시 돌리면 `perf_{yyyy-mm}/` 는 덮어써지므로, 확정한 판본은 `_monthly/` 에 버전을 붙여 남긴다.
 
 `review/webui.py` 는 두 웹 앱이 같이 쓰는 화면 부품이다. 이 파일(및 `review/` 의 앱 스크립트가 아닌 모듈)을 고치면 Streamlit 서버를 다시 켜야 반영된다.

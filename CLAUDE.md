@@ -14,7 +14,10 @@
 - 접속은 ZeroTier IP 로만. 현장 LAN IP(`172.81.161.x`, `172.19.5.x`)는 닿지 않는다.
 - 현장 서버: MinIO `:9000` (버킷 `bct-clips`), InfluxDB `:8086` (org `mithril`, 버킷 `gate_events`).
 - 판정 임계값은 두 현장 동일: 안전모 0.45 · 하네스 0.50 · 안전고리 0.50.
+  단양 값은 영월에서 복사한 것이고 현장 `compose.yml` 과 대조하지 않았다 — 리포트 수치가 걸리므로 확인되면 `sites.json` 의 `_note` 와 함께 고친다.
+- 현장 자격(`secrets.local.json` 의 `sites.<CODE>`)은 현재 두 현장이 같은 값을 쓴다. gitignore 라 PC 를 옮기면 따라오지 않는다.
 - 현장 추가 = `config/sites.json` 항목 하나 + `config/secrets.local.json` 의 `sites.<CODE>` 하나.
+- 연결 확인: `scripts\review sites`(`secrets` 칸 OK) → `days <SITE> --month` → `check-influx <SITE> <DATE>`(조인율).
 
 ## 기능 단위
 
@@ -132,6 +135,9 @@ scripts\review perf retrain all 2026-09       # → retrain_clips.json, retrain_
 # 5. (사무실, NAS 연결 상태) 클립 받기
 scripts\review fetch HANIL   --ids-file data\_reports\perf_2026-09\retrain_event_ids.txt --roles hook,ppe
 scripts\review fetch DANYANG --ids-file data\_reports\perf_2026-09\retrain_event_ids.txt --roles hook,ppe
+
+# 6. 확정본을 최종 제출 폴더로 (도구가 덮어쓰지 않는 곳)
+#    data\_reports\perf_2026-09\report.pdf → data\_reports\_monthly\2026_09_한일시멘트_검수리포트_v1.0.pdf
 ```
 
 채점 단축키: 타일에서 틀린 항목 칩(안전모 · 하네스 · 안전고리 · 제외)을 누르고 `P` 저장, `Z` 되돌리기.
@@ -145,7 +151,8 @@ scripts\review fetch DANYANG --ids-file data\_reports\perf_2026-09\retrain_event
 | `data/review/{site}/{date}/` | 오탐 검수 판정 · 내보낸 영상 | 무시 |
 | `data/review/_perf/{site}/{yyyy-mm}/` | `pool.json` · `review.json` · `report/` | 무시 |
 | `data/review/_cache/` | 재생용 영상 캐시 (항상 로컬) | 무시 |
-| `data/_reports/perf_{yyyy-mm}/` | 통합 보고서 · 추가 학습 목록 | 무시 |
+| `data/_reports/perf_{yyyy-mm}/` | 통합 보고서 산출물 · 추가 학습 목록 (다시 돌리면 덮어씀) | 무시 |
+| `data/_reports/_monthly/` | 확정한 최종 제출본만 손으로 옮겨 둔다 `{yyyy}_{mm}_한일시멘트_검수리포트_v{n.n}.pdf` | 무시 |
 
 저장 루트 우선순위: `BCT_REVIEW_OUT` 환경변수 > NAS `\\192.168.33.22\DEV\2026_retrain_dataset` > `data/review/`.
 NAS 는 사무실 LAN 에서만 닿는다. 밖에서 채점한 기록은 로컬에 있으니 사무실에서 합칠 때 주의한다.

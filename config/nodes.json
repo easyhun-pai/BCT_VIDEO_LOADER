@@ -1,4 +1,5 @@
 {
+  "_note": "영월(HANIL) 엣지노드 인벤토리. 영상 수집 스크립트(scripts/pull_videos.*) 전용이다. 단양(DANYANG)은 엣지노드에서 직접 수집하지 않고 현장 서버만 읽으므로 여기 없다 — 현장 정의는 config/sites.json.",
   "ssh": {
     "_note": "user/password 는 secrets.local.json 에서 주입(여긴 비워둠).",
     "user": "",
