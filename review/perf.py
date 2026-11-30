@@ -72,15 +72,20 @@ def month_days(month: str, until: date | None = None) -> list[str]:
 # ══════════════════════════════════════════════════════════════════════════
 # 후보 수집 (MinIO 이벤트 × Influx 판정)
 # ══════════════════════════════════════════════════════════════════════════
-def collect_candidates(site, acc, month: str, tz: str, progress=None) -> tuple[list[dict], dict]:
-    """그 달 표본 후보 행 목록과 수집 통계. progress(i, n, day, n_events) 로 진행 알림."""
+def collect_candidates(site, acc, month: str, tz: str, progress=None, until: date | None = None,
+                       since: date | None = None) -> tuple[list[dict], dict]:
+    """그 달 표본 후보 행 목록과 수집 통계. progress(i, n, day, n_events) 로 진행 알림.
+    until: 이 날짜까지만 후보로 (월 중간에 먼저 표본을 만들 때). 기본은 오늘까지.
+    since: 이 날짜부터 (extend --new-days 가 기존 후보 뒤의 날짜만 모을 때)."""
     from .catalog import list_events, minio_client
     from .influx import join_events, query_day
 
     c = minio_client(acc.minio_endpoint, site.minio_access, site.minio_secret, site.minio_secure)
     inf = site.influx
-    days = month_days(month, until=date.today())
-    rows, stats = [], {"days": len(days), "events": 0, "joined": 0, "eligible": 0}
+    days = month_days(month, until=min(until, date.today()) if until else date.today())
+    if since:
+        days = [d for d in days if d >= since.isoformat()]
+    rows, stats = [], {"days": len(days), "events": 0, "joined": 0, "eligible": 0, "until": days[-1] if days else ""}
     for i, ds in enumerate(days, 1):
         evs = list_events(c, site.minio_bucket, site.code, ds, tg_prefix=site.tg_prefix)
         matched = {}
@@ -140,6 +145,16 @@ def _split_target(n_allowed: int, n_denied: int, n: int) -> tuple[int, int]:
     nd = min(n_denied, n - na)
     na = min(n_allowed, n - nd)
     return na, nd
+
+
+def _cap_need(need: dict[str, int], total: int) -> dict[str, int]:
+    """판정별 추가 몫의 합이 BCT 목표까지 남은 수(total)를 넘지 않게 큰 쪽부터 줄인다.
+    (제외 보충으로 한쪽이 이미 목표를 넘어 있으면 반반 몫의 합이 남은 수보다 커질 수 있다)"""
+    need = dict(need)
+    while sum(need.values()) > max(0, total):
+        k = max(need, key=need.get)
+        need[k] -= 1
+    return need
 
 
 def stratified_order(rows: list[dict], n: int, rng: random.Random) -> tuple[list[dict], dict]:
@@ -360,8 +375,8 @@ class PerfStore:
             live = [self.rows[e] for e in self.queue if self.rows[e]["bct"] == bct and not (self.judgment(e) or {}).get("excluded")]
             ca = sum(1 for r in rows if r["verdict"] == "allowed")
             ta, td = _split_target(ca, len(rows) - ca, per_bct)
-            need = {"allowed": max(0, ta - sum(1 for r in live if r["verdict"] == "allowed")),
-                    "denied": max(0, td - sum(1 for r in live if r["verdict"] == "denied"))}
+            need = _cap_need({"allowed": max(0, ta - sum(1 for r in live if r["verdict"] == "allowed")),
+                              "denied": max(0, td - sum(1 for r in live if r["verdict"] == "denied"))}, per_bct - len(live))
             rest = [r for r in rows if r["id"] not in inq]
             pick = [r for v, k in need.items() for r in [x for x in rest if x["verdict"] == v][:k]]
             short = sum(need.values()) - len(pick)              # 제외로 후보를 써서 한쪽이 모자라면 다른 쪽에서
@@ -375,6 +390,73 @@ class PerfStore:
         self.queue.extend(r["id"] for r in new_ids)
         self.pool["per_bct"] = per_bct
         self.pool.setdefault("extended", []).append({"from": old, "to": per_bct, "at": _now(), "added": added})
+        _atomic_write(self.dir / "pool.json", self.pool, compact=True)
+        self.save()
+        return added
+
+    def candidates_until(self) -> str:
+        """지금 pool 후보가 어느 날짜까지 모였는지 (YYYY-MM-DD). 예전 pool 은 후보 중 마지막 이벤트 날짜."""
+        u = (self.pool.get("stats") or {}).get("until")
+        if u:
+            return u
+        last = max((r["ts"][:8] for rows in self.pool["bcts"].values() for r in rows), default="")
+        return f"{last[:4]}-{last[4:6]}-{last[6:8]}" if last else ""
+
+    def extend_new_days(self, new_rows: list[dict], new_stats: dict, per_bct: int) -> dict[str, dict]:
+        """월 중간에 만든 표본에 그 뒤 날짜의 후보를 이어 붙이고, 늘어난 몫은 새 날짜에서만 뽑는다. 채점은 그대로.
+
+        BCT 마다: 새 후보를 같은 층화(일자 → 2시간, 승인/거부 반반)로 정렬해 pool 끝에 붙이고,
+        목표(per_bct, 전체 후보 기준 반반)에서 대기열의 유효 건을 뺀 만큼 새 후보에서 판정별로 고른다.
+        새 후보가 모자라면 새 후보의 다른 판정, 그래도 모자라면 기존 후보의 남은 순서에서.
+        """
+        self.refresh()
+        old = int(self.pool["per_bct"])
+        if per_bct <= old:
+            raise ValueError(f"지금 목표 {old} 보다 커야 합니다")
+        known = set(self.rows)
+        new_rows = [r for r in new_rows if r["id"] not in known]
+        rng = random.Random(f"{self.pool['seed']}-{new_stats.get('until', '')}")
+        inq = set(self.queue)
+        added: dict[str, dict] = {}
+        picked_all = []
+        by_bct: dict[str, list[dict]] = {}
+        for r in sorted(new_rows, key=lambda r: (r["bct"], r["ts"])):
+            by_bct.setdefault(r["bct"], []).append(r)
+        for bct in sorted(set(self.pool["bcts"]) | set(by_bct), key=_bct_key):
+            old_rows = self.pool["bcts"].setdefault(bct, [])
+            nrows, _ = stratified_order(by_bct.get(bct, []), per_bct - old, rng)
+            live = [self.rows[e] for e in self.queue if self.rows[e]["bct"] == bct and not (self.judgment(e) or {}).get("excluded")]
+            allr = old_rows + nrows
+            ca = sum(1 for r in allr if r["verdict"] == "allowed")
+            ta, td = _split_target(ca, len(allr) - ca, per_bct)
+            need = _cap_need({"allowed": max(0, ta - sum(1 for r in live if r["verdict"] == "allowed")),
+                              "denied": max(0, td - sum(1 for r in live if r["verdict"] == "denied"))}, per_bct - len(live))
+            pick = [r for v, k in need.items() for r in [x for x in nrows if x["verdict"] == v][:k]]
+            short = sum(need.values()) - len(pick)
+            if short > 0:
+                got = {r["id"] for r in pick}
+                pick += [r for r in nrows if r["id"] not in got][:short]
+            short = sum(need.values()) - len(pick)
+            if short > 0:                                       # 새 날짜 후보로도 모자라면 기존 후보의 남은 순서에서
+                pick += [r for r in old_rows if r["id"] not in inq][:short]
+            # 새 후보 중 이번에 뽑힌 것을 앞으로 (pool 순서 = [표본][보충 순서] 규칙 유지)
+            got = {r["id"] for r in pick}
+            self.pool["bcts"][bct] = old_rows + [r for r in nrows if r["id"] in got] + [r for r in nrows if r["id"] not in got]
+            added[bct] = {"allowed": sum(1 for r in pick if r["verdict"] == "allowed"),
+                          "denied": sum(1 for r in pick if r["verdict"] == "denied"),
+                          "new_candidates": len(nrows)}
+            picked_all += pick
+        picked_all.sort(key=lambda r: (r["ts"], _bct_key(r["bct"])))
+        self.queue.extend(r["id"] for r in picked_all)
+        st = self.pool.setdefault("stats", {})
+        for k in ("days", "events", "joined", "eligible"):
+            st[k] = int(st.get(k, 0)) + int(new_stats.get(k, 0))
+        st["until"] = new_stats.get("until") or st.get("until", "")
+        self.pool["per_bct"] = per_bct
+        self.pool.setdefault("extended", []).append({"from": old, "to": per_bct, "at": _now(), "added": added,
+                                                      "new_days": new_stats.get("days", 0), "until": st["until"]})
+        if hasattr(self, "_rows"):
+            del self._rows
         _atomic_write(self.dir / "pool.json", self.pool, compact=True)
         self.save()
         return added

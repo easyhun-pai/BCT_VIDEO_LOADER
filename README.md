@@ -185,7 +185,7 @@ scripts\review fetch HANIL --ids-file ids.txt --tg     # 클립 다운로드 (--
 scripts\review fetch HANIL 2026-09-07 --verdict denied --bct 7 --dry-run
 scripts\review sync --dry-run -v                       # 검수 기록 → NAS 오탐 영상 반영 미리 보기 (웹 '전량 업데이트'와 같음)
 scripts\review models HANIL                            # 엣지노드 탐지 모델 정보 갱신 (SSH)
-scripts\review perf make all 2026-09                   # 월간 성능 검수 표본 (BCT 당 100, 승인/거부 반반 + 일자·시간대 분산)
+scripts\review perf make all 2026-09                   # 월간 성능 검수 표본 (BCT 당 200, 승인/거부 반반 + 일자·시간대 분산)
 ```
 
 - **이벤트 ID** `{SITE}-{bct}-{yyyymmdd_HHMMSS}` = MinIO 키 `{bct}/{ts}/`. hook/ppe 는 스트림.
@@ -263,7 +263,7 @@ scripts\review_app.bat        # cmd 용 (Ctrl+C 시 "일괄 작업을 끝내시�
   ```
   같은 날짜 안에서는 이벤트별 폴더를 만들지 않고 카메라 폴더에 모은다(파일명 = 트리거 시각 + BCT + 카메라).
   예전 구조(`{date}/{event_id}/hook.mp4`)로 받아 둔 영상은 반영할 때 새 구조로 옮기고 빈 폴더는 지운다(다시 받지 않음).
-- **저장 루트** `BCT_REVIEW_OUT` 환경변수 > NAS `\\192.168.33.22\DEV\2026_retrain_dataset` (안 붙어 있으면 `secrets.local.json` 의 `nas` 자격으로 `net use` 한 번 시도) > `data/review/`.
+- **저장 루트** `BCT_REVIEW_OUT` 환경변수(웹 앱만. CLI 는 `--out`) > NAS `\\192.168.33.22\DEV\2026_retrain_dataset` (안 붙어 있으면 `secrets.local.json` 의 `nas` 자격으로 `net use` 한 번 시도) > `data/review/`.
   저장 루트 판단은 프로세스당 한 번 하고 기억한다. NAS 가 안 닿는 PC 에서는 SMB 확인이 20초씩 걸려 렌더마다 멈췄었다(2026-09-27).
   445 포트 TCP 확인(2초)으로 먼저 거르고, 로컬 폴백으로 정해진 뒤엔 5분마다 뒤에서만 다시 본다. 사이드바 `NAS 다시 연결` 은 즉시 재확인.
 - **로그인** 첫 화면에서 ID/비밀번호. 계정은 `config/users.local.json`(gitignore)에 PBKDF2 해시로 저장.
@@ -280,7 +280,7 @@ scripts\review_app.bat        # cmd 용 (Ctrl+C 시 "일괄 작업을 끝내시�
 
 ## 월간 성능 검수 웹 (`review/perf_app.py`)
 
-매달 모델 성능 리포트용. BCT 당 100건(기본)을 무작위로 뽑아 사람이 채점하고, 정확도·오탐율을 낸다. 브라우저는 `localhost:8502` (오탐 검수 :8501 과 동시 실행 가능).
+매달 모델 성능 리포트용. BCT 당 200건(2026-10 부터 기본, 이전 100건)을 무작위로 뽑아 사람이 채점하고, 정확도·오탐율을 낸다. 브라우저는 `localhost:8502` (오탐 검수 :8501 과 동시 실행 가능).
 
 ```powershell
 .\scripts\perf_app.ps1        # PowerShell
@@ -297,8 +297,18 @@ scripts\perf_app.bat          # cmd
   한 달치 수집은 수십 초(9월 1~14일 9,510건 12초). 모델 버전 칸에는 현재 탐지 모델 이름이 기본으로 들어가고, 리포트·비교에 쓰인다.
   CLI 로도 같은 표본을 만든다 (매월 한 번, 모든 현장):
   ```powershell
-  scripts\review perf make all 2026-09          # 현장 전부 (또는 HANIL / DANYANG). --per-bct 100 --seed N --force
+  scripts\review perf make all 2026-09          # 현장 전부 (또는 HANIL / DANYANG). --per-bct 200 --seed N --force
   scripts\review perf show all 2026-09          # BCT 별 승인/거부·날짜·시간대 분포와 채점 진행
+  scripts\review perf extend all 2026-09 --per-bct 250   # 채점은 그대로 두고 표본 늘리기 (pool 순서를 이어서)
+  ```
+  월이 끝나기 전에 먼저 채점을 시작할 때 (예: 25일까지 180건, 월말에 나머지 날짜에서 20건):
+  ```powershell
+  scripts\review perf make HANIL 2026-11 --per-bct 180 --until 2026-11-25
+  scripts\review perf extend HANIL 2026-11 --per-bct 200 --new-days   # 26일~오늘 후보를 이어 붙이고 늘린 20건은 그 날짜에서만
+  ```
+  `--new-days` 는 늘린 몫도 승인/거부 반반 · 일자 → 시간대 순으로 고른다. 한쪽이 모자라면 다른 쪽, 새 날짜로도 모자라면 기존 후보에서.
+  CLI 는 `BCT_REVIEW_OUT` 을 읽지 않는다. 사본으로 시험하려면 `--out <사본 루트>`.
+  ```powershell
   scripts\review perf report HANIL 2026-09      # 채점 뒤 리포트 (HTML·PDF·CSV). --base 2026-08 로 전월 비교
   scripts\review perf combined all 2026-09     # 모든 현장 통합 보고서 PDF 한 부 → data/_reports/perf_2026-09/report.pdf
   scripts\review perf retrain all 2026-09      # 오탐·미탐 이벤트의 추가 학습용 클립 목록 (retrain_clips.json)

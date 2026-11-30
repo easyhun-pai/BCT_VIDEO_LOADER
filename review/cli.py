@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from datetime import date, timedelta
 from pathlib import Path
 
 from tabulate import tabulate
@@ -412,8 +413,9 @@ def cmd_perf(a, st):
                 print(f"{site.code} {a.month}: 이미 표본이 있습니다 ({month_dir(root, site.code, a.month)}). 다시 만들려면 --force (채점 기록도 지워짐)")
                 continue
             site.require_secrets()
+            until = date.fromisoformat(a.until) if a.until else None
             with SiteAccess(site) as acc:
-                rows, stats = collect_candidates(site, acc, a.month, st.timezone,
+                rows, stats = collect_candidates(site, acc, a.month, st.timezone, until=until,
                                                  progress=lambda i, n, d, k: print(f"\r  {d} 이벤트 {k:5d}건  ({i}/{n})", end="", file=sys.stderr))
             print(file=sys.stderr)
             if not rows:
@@ -442,7 +444,20 @@ def cmd_perf(a, st):
                 print(f"{site.code} {a.month}: 표본 없음"); continue
             store = PerfStore.open(root, site.code, a.month)
             old = store.pool["per_bct"]
-            added = store.extend(a.per_bct)
+            if a.new_days:
+                since = date.fromisoformat(store.candidates_until()) + timedelta(days=1)
+                until = date.fromisoformat(a.until) if a.until else None
+                site.require_secrets()
+                with SiteAccess(site) as acc:
+                    rows, stats = collect_candidates(site, acc, a.month, st.timezone, until=until, since=since,
+                                                     progress=lambda i, n, d, k: print(f"\r  {d} 이벤트 {k:5d}건  ({i}/{n})", end="", file=sys.stderr))
+                print(file=sys.stderr)
+                if not stats["days"]:
+                    print(f"{site.code} {a.month}: {since} 이후 날짜가 없습니다 (후보는 {store.candidates_until()} 까지)"); continue
+                added = store.extend_new_days(rows, stats, a.per_bct)
+                print(f"{site.code} {a.month}: 새 날짜 {since} ~ {stats['until']} 후보 {len(rows)}건 이어 붙임")
+            else:
+                added = store.extend(a.per_bct)
             print(f"{site.code} {a.month}: BCT 당 {old} → {a.per_bct} · 추가 {sum(v['allowed'] + v['denied'] for v in added.values())}건 "
                   "(" + " · ".join(f"{b} +{v['allowed']}/{v['denied']}" for b, v in added.items()) + ")")
             print(_perf_dist_table(store.pool, store.queue)); print()
@@ -549,6 +564,9 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--model", help="모델 버전 표시 (생략 시 저장된 모델 정보)")
     q.add_argument("--by", default="cli", help="표본 생성자 (기본 cli)")
     q.add_argument("--force", action="store_true", help="이미 있는 표본을 지우고 다시 만든다 (채점 기록도 지워짐)")
+    q.add_argument("--until", help="make · extend --new-days: 이 날짜(YYYY-MM-DD)까지의 이벤트만 후보로 (기본 오늘)")
+    q.add_argument("--new-days", action="store_true",
+                   help="extend: 기존 후보 다음 날짜부터 새 후보를 이어 붙이고 늘어난 몫은 새 날짜에서만 뽑는다 (월 중간에 make 했을 때)")
     q.add_argument("--base", help="report: 비교 기준 월 (YYYY-MM)")
     q.add_argument("--out", help="저장 루트 (기본: NAS → 로컬 폴백)"); q.add_argument("--out-dir", help="report: 출력 폴더 (기본 {표본}/report)")
     q.set_defaults(fn=cmd_perf)

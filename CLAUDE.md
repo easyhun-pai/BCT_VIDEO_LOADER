@@ -156,7 +156,7 @@ scripts\review fetch DANYANG --ids-file data\_reports\perf_2026-09\retrain_event
 | `data/_reports/perf_{yyyy-mm}/` | 통합 보고서 산출물 · 추가 학습 목록 (다시 돌리면 덮어씀) | 무시 |
 | `data/_reports/_monthly/` | 확정한 최종 제출본만 손으로 옮겨 둔다 `{yyyy}_{mm}_한일시멘트_검수리포트_v{n.n}.pdf` | 무시 |
 
-저장 루트 우선순위: `BCT_REVIEW_OUT` 환경변수 > NAS `\\192.168.33.22\DEV\2026_retrain_dataset` > `data/review/`.
+저장 루트 우선순위: `--out`(CLI) · `BCT_REVIEW_OUT` 환경변수(웹 앱만, CLI 는 안 읽는다) > NAS `\\192.168.33.22\DEV\2026_retrain_dataset` > `data/review/`.
 NAS 는 사무실 LAN 에서만 닿는다. 밖에서 채점한 기록은 로컬에 있으니 사무실에서 합칠 때 주의한다.
 
 ## 개발 규칙
@@ -182,7 +182,7 @@ NAS 는 사무실 LAN 에서만 닿는다. 밖에서 채점한 기록은 로컬�
 
 **검증**
 - 웹 흐름: `streamlit.testing.v1.AppTest` 에 `session_state` (`user` 는 `id` · `name` · `ip`)를 넣어 헤드리스로 확인.
-- 실제 채점 기록을 건드리지 않도록 `BCT_REVIEW_OUT` 을 임시 폴더 사본으로 돌린다.
+- 실제 채점 기록을 건드리지 않도록 임시 폴더 사본으로 돌린다: 웹은 `BCT_REVIEW_OUT`, CLI 는 `--out <사본>` (CLI 는 환경변수를 안 읽어 NAS 에 바로 쓴다).
 - 현장 연결: `scripts\review days <SITE> --month <YYYY-MM>`, `scripts\review check-influx <SITE> <DATE>`.
 
 ## CLI 요약
@@ -192,7 +192,9 @@ sites · days · list · check-influx · resolve · fetch      이벤트 조회 
 report SITE FROM TO                                       기간 출입 통계 리포트
 models SITE · sync [SITE] · user add|list|del             모델 정보 · NAS 반영 · 계정
 perf make|show SITE|all MONTH                             월간 표본 만들기 · 분포 확인
+perf make ... --until YYYY-MM-DD                          월 중간에 그날까지 후보로 먼저 만들기
 perf extend SITE|all MONTH --per-bct 200                  채점 유지한 채 BCT 당 표본 늘리기
+perf extend ... --new-days                                 그 뒤 날짜 후보를 이어 붙이고 늘린 몫은 새 날짜에서만
 perf report SITE MONTH                                    현장 단위 성능 리포트
 perf combined SITE|all MONTH                              현장별(2026-10~) 또는 통합 보고서 PDF
 perf retrain SITE|all MONTH                               추가 학습용 오탐 · 미탐 클립 목록
