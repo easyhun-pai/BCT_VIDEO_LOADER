@@ -326,7 +326,9 @@ scripts\perf_app.bat          # cmd
   {저장루트}/_perf/{site}/{yyyy-mm}/review.json   대기열 · 채점(누가·IP·시각) · 되돌리기 이력
   {저장루트}/_perf/{site}/{yyyy-mm}/report/       report.html · report.pdf · graded.csv · per_bct.csv · per_class.csv · errors.csv · summary.json
   ```
-  여러 명이 같은 달을 채점해도 저장 직전에 최신 파일을 다시 읽어 합친다. 로그인 계정은 오탐 검수와 같다.
+  여러 명이 같은 달을 채점해도 저장 직전에 최신 파일을 다시 읽어 합친다.
+  NAS 쓰기가 0.2~9초로 들쭉날쭉해 `P`·`Z` 저장은 뒤에서 하고 화면은 바로 다음 묶음으로 넘어간다(다시 읽기 전에 앞 저장을 끝낸다).
+  NAS 가 교체를 잠깐 거부하면 다시 시도한다. 서버를 끄기 직전 몇 초 안의 마지막 묶음은 빠질 수 있으니 끄기 전에 잠깐 둔다. 로그인 계정은 오탐 검수와 같다.
 - **통합 보고서 산출물과 최종 제출본은 다른 폴더다.**
   ```
   data/_reports/perf_{yyyy-mm}/    도구가 만든 산출물 (report.pdf · report.html · graded_all.csv · summary.json · retrain_clips.json)

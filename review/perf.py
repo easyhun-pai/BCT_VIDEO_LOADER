@@ -28,6 +28,8 @@ import json
 import math
 import os
 import random
+import threading
+import time
 from calendar import monthrange
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -42,12 +44,79 @@ def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
-def _atomic_write(p: Path, data: dict, compact: bool = False) -> None:
+def _write_text_atomic(p: Path, text: str, tries: int = 6) -> None:
+    """임시 파일에 쓰고 교체. SMB 에서는 다른 PC 가 그 파일을 여는 순간 교체가 거부(WinError 5)될 수 있어 잠깐 뒤 다시 한다."""
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(p.suffix + ".tmp")
+    delay = 0.2
+    for i in range(tries):
+        try:
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(tmp, p)
+            return
+        except PermissionError:
+            if i == tries - 1:
+                raise
+            time.sleep(delay); delay = min(delay * 2, 2.0)
+
+
+def _atomic_write(p: Path, data: dict, compact: bool = False) -> None:
     text = json.dumps(data, ensure_ascii=False, separators=(",", ":")) if compact else json.dumps(data, ensure_ascii=False, indent=1)
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, p)
+    _write_text_atomic(p, text)
+
+
+class _BgWriter:
+    """파일 하나를 뒤에서 쓰는 저장기. 쌓인 것 중 최신 내용만 쓴다.
+    NAS(SMB) 쓰기가 0.2~9초로 들쭉날쭉해 채점 저장(P)이 그만큼 멈췄다 (2026-11-30). 화면은 기다리지 않고,
+    다음에 디스크를 다시 읽기 전(refresh)이나 동기 저장 전에 flush() 로 앞 쓰기가 끝났는지 확인한다."""
+
+    def __init__(self, p: Path):
+        self.p = p
+        self.cv = threading.Condition()
+        self.pending: str | None = None
+        self.busy = False
+        self.failed: str | None = None
+        self.error: Exception | None = None
+
+    def submit(self, text: str) -> None:
+        with self.cv:
+            self.pending, self.failed = text, None
+            if not self.busy:
+                self.busy = True
+                threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self) -> None:
+        while True:
+            with self.cv:
+                text, self.pending = self.pending, None
+                if text is None:
+                    self.busy = False; self.cv.notify_all(); return
+            try:
+                _write_text_atomic(self.p, text)
+                err = None
+            except Exception as e:                      # 실패한 내용은 남겨 두고 flush 가 다시 쓴다
+                err = e
+            with self.cv:
+                self.error = err
+                if err is not None and self.pending is None:
+                    self.failed = text
+
+    def flush(self, timeout: float = 120.0) -> None:
+        """앞 쓰기가 끝날 때까지 기다리고, 실패해 남은 것이 있으면 여기서 다시 쓴다 (또 실패하면 예외)."""
+        with self.cv:
+            self.cv.wait_for(lambda: not self.busy, timeout=timeout)
+            text, self.failed = self.failed, None
+        if text is not None:
+            _write_text_atomic(self.p, text)
+
+
+_WRITERS: dict[str, _BgWriter] = {}
+_WRITERS_GUARD = threading.Lock()
+
+
+def _writer(p: Path) -> _BgWriter:
+    with _WRITERS_GUARD:
+        return _WRITERS.setdefault(str(p), _BgWriter(p))
 
 
 def _bct_key(b: str) -> int:
@@ -247,15 +316,29 @@ class PerfStore:
         s.save()
         return s
 
-    def save(self) -> None:
+    def save(self, background: bool = False) -> None:
+        """review.json 저장. background=True 면 화면을 막지 않고 뒤에서 쓴다 (채점 P · 되돌리기 Z).
+        CLI 처럼 곧 끝나는 프로세스나 드문 저장은 기본(동기)으로 — 앞서 뒤에서 쓰던 것을 먼저 끝내고 쓴다."""
         self.data["updated_at"] = _now()
         # 월 목록 화면이 큰 pool.json 을 열지 않고도 상태를 보이게 요약을 같이 적어 둔다
         tot = self.progress()["total"]
         self.data["status"] = {**tot, "accuracy": _verdict_block(graded_rows(self))["accuracy"]}
-        _atomic_write(self.dir / "review.json", self.data)
+        text = json.dumps(self.data, ensure_ascii=False, indent=1)
+        w = _writer(self.dir / "review.json")
+        if background:
+            w.submit(text)
+        else:
+            w.flush()
+            _write_text_atomic(self.dir / "review.json", text)
+
+    def flush(self) -> None:
+        """뒤에서 쓰던 저장이 끝날 때까지 기다린다."""
+        _writer(self.dir / "review.json").flush()
 
     def refresh(self) -> None:
-        """다른 검수자가 같은 달을 같이 채점할 수 있으므로, 쓰기 직전에 디스크의 최신 review.json 을 다시 읽는다."""
+        """다른 검수자가 같은 달을 같이 채점할 수 있으므로, 쓰기 직전에 디스크의 최신 review.json 을 다시 읽는다.
+        이 PC 가 뒤에서 쓰던 저장이 있으면 그게 끝난 뒤에 읽는다 (안 그러면 방금 채점이 덮여 사라진다)."""
+        self.flush()
         try:
             data = json.loads((self.dir / "review.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -355,7 +438,7 @@ class PerfStore:
                 if nid:
                     self.queue.append(nid); added.append(nid)
         self.data["history"].append({"ids": list(batch), "prev": prev, "added": added, "at": now})
-        self.save()
+        self.save(background=True)
         return added
 
     def extend(self, per_bct: int) -> dict[str, dict]:
@@ -477,7 +560,7 @@ class PerfStore:
         for nid in h.get("added", []):
             if nid not in self.data["judgments"] and nid in self.queue:
                 self.queue.remove(nid)
-        self.save()
+        self.save(background=True)
         return list(h.get("ids", []))
 
 
